@@ -1,6 +1,6 @@
 [project]
 name = "pyEDITH"
-version = "1.7.2"
+version = "1.8.0"
 authors = [
   { name = "Eleonora Alei", email = "eleonora.alei@nasa.gov" },
   { name = "Miles Currie", email = "miles.h.currie@nasa.gov" },
