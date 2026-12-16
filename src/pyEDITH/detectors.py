@@ -5,6 +5,9 @@ import astropy.units as u
 from .units import *
 from pyEDITH import parse_input
 import copy
+import logging
+
+logger = logging.getLogger("pyEDITH")
 
 
 class Detector(ABC):
@@ -109,8 +112,7 @@ class ToyModelDetector(Detector):
     LOCKED_KEYS: set = set()
     DEFAULT_CONFIG = {
         "pixscale_mas": None,  # Detector pixel scale in milliarcseconds.
-        "npix_multiplier": 1
-        * DIMENSIONLESS,  # Number of detector pixels per image plane "pixel".
+        "npix_multiplier": None,  # Number of detector pixels per image plane "pixel".
         "DC": [3e-5] * DARK_CURRENT,  # Dark current (counts pix^-1 s^-1, nlambda array)
         "RN": [0.0] * READ_NOISE,  # Read noise (counts pix^-1 read^-1, nlambda array)
         "tread": [1000] * READ_TIME,  # Read time (s, nlambda array)
@@ -166,6 +168,19 @@ class ToyModelDetector(Detector):
                 mediator.get_telescope_parameter("diameter").to(LENGTH),
             )
         ).to(MAS)
+
+        # npix_multiplier depends on observing mode
+        if mediator.get_observation_parameter("observing_mode") == "IMAGER":
+            self.DEFAULT_CONFIG["npix_multiplier"] = 1 * DIMENSIONLESS
+            logger.info("IMAGER mode: npix_multiplier set to 1")
+        else:  # IFS case
+            resolution = mediator.get_observation_parameter("resolution")
+            self.DEFAULT_CONFIG["npix_multiplier"] = (
+                6 * 140 / resolution
+            ) * DIMENSIONLESS
+            logger.info(
+                f"IFS mode: npix_multiplier calculated as {self.DEFAULT_CONFIG['npix_multiplier'].value:.2f} (resolution={resolution})"
+            )
 
         # For IFS, the default config won't work. It needs to be propagated at every wavelength.
         # Normalize list shapes just in case.
@@ -227,8 +242,7 @@ class EACDetector(Detector):
 
     DEFAULT_CONFIG = {
         "pixscale_mas": None,  # Detector pixel scale in milliarcseconds.
-        "npix_multiplier": 1
-        * DIMENSIONLESS,  # Number of detector pixels per image plane "pixel".
+        "npix_multiplier": None,  # Number of detector pixels per image plane "pixel".
         "DC": None,  # Dark current (counts pix^-1 s^-1, nlambda array)
         "RN": None,  # Read noise (counts pix^-1 read^-1, nlambda array)
         "tread": [1000] * READ_TIME,  # Read time (s, nlambda array) # TO ADD TO YAML
@@ -370,6 +384,18 @@ class EACDetector(Detector):
             )
         ).to(MAS)
 
+        # npix_multiplier depends on observing mode
+        if mediator.get_observation_parameter("observing_mode") == "IMAGER":
+            self.DEFAULT_CONFIG["npix_multiplier"] = 1 * DIMENSIONLESS
+            logger.info("IMAGER mode: npix_multiplier set to 1")
+        else:  # IFS case
+            resolution = mediator.get_observation_parameter("resolution")
+            self.DEFAULT_CONFIG["npix_multiplier"] = (
+                6 * 140 / resolution
+            ) * DIMENSIONLESS
+            logger.info(
+                f"IFS mode: npix_multiplier calculated as {self.DEFAULT_CONFIG['npix_multiplier'].value:.2f} (resolution={resolution})"
+            )
         # fill in tread and CIC to match the length of the wavelength array
         # TODO read from YAML files
         self.DEFAULT_CONFIG["tread"] = (

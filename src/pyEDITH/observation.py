@@ -74,7 +74,7 @@ class Observation:
                 filter.low,
                 filter.high,
             ]
-
+            self.resolution = filter.resolution
         else:
             raise ValueError("Please define a single filter for this simulation.")
 

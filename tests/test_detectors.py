@@ -51,6 +51,8 @@ class MockMediator:
                 return np.array([0.5, 1.2]) * WAVELENGTH
             elif self.observing_mode == "IMAGER":
                 return np.array([0.5 * (1 - 0.2 / 2), 0.5 * (1 + 0.2 / 2)]) * WAVELENGTH
+        elif param == "resolution":
+            return 140
         elif param == "observing_mode":
             return self.observing_mode
         return 1.0
@@ -189,7 +191,7 @@ def imager_toy_detector_parameters():
     """Fixture providing standard parameters for ToyModelDetector testing."""
     return {
         "pixscale_mas": 10,
-        "npix_multiplier": 2,
+        "npix_multiplier": 1,
         "DC": 4e-5,
         "RN": 1.0,
         "tread": 1100,
@@ -204,7 +206,7 @@ def ifs_toy_detector_parameters():
     """Fixture providing standard parameters for ToyModelDetector testing."""
     return {
         "pixscale_mas": 10,
-        "npix_multiplier": 2,
+        "npix_multiplier": 6,
         "DC": 4e-5,
         "RN": 1.0,
         "tread": 1100,
@@ -253,7 +255,7 @@ def test_toy_model_detector_load_configuration_imager_user_params(
     parameters = imager_toy_detector_parameters.copy()
     detector.load_configuration(parameters, mediator)
     assert detector.pixscale_mas == 10 * MAS
-    assert detector.npix_multiplier == 2 * DIMENSIONLESS
+    assert detector.npix_multiplier == 1 * DIMENSIONLESS
     assert np.all(detector.DC == [4e-5] * DARK_CURRENT)
     assert np.all(detector.RN == [1.0] * READ_NOISE)
     assert np.all(detector.tread == [1100] * READ_TIME)
@@ -279,6 +281,17 @@ def test_toy_model_detector_load_configuration_imager_defaults():
     assert np.all(detector.dQE == [0.75] * DIMENSIONLESS)  # defaults
 
 
+def test_toy_model_detector_load_configuration_imager_logs_npix_multiplier(caplog):
+    """Test that IMAGER mode logs the fixed npix_multiplier value."""
+    detector = ToyModelDetector()
+    mediator = MockMediator("IMAGER")
+
+    with caplog.at_level("INFO", logger="pyEDITH"):
+        detector.load_configuration({"wavelength": 0.5}, mediator)
+
+    assert "IMAGER mode: npix_multiplier set to 1" in caplog.text
+
+
 # ============================================================================
 # Tests for ToyModelDetector.load_configuration - IFS mode
 # ============================================================================
@@ -294,7 +307,7 @@ def test_toy_model_detector_load_configuration_ifs_user_params(
     detector.load_configuration(ifs_toy_detector_parameters, mediator)
 
     assert detector.pixscale_mas == 10 * MAS
-    assert np.all(detector.npix_multiplier == [2, 2, 2] * DIMENSIONLESS)
+    assert np.all(detector.npix_multiplier == [6, 6, 6] * DIMENSIONLESS)
     assert np.all(detector.DC == [4e-5, 4e-5, 4e-5] * DARK_CURRENT)
     assert np.all(detector.RN == [1.0, 1.0, 1.0] * READ_NOISE)
     assert np.all(detector.tread == [1100, 1100, 1100] * READ_TIME)
@@ -311,13 +324,24 @@ def test_toy_model_detector_load_configuration_ifs_defaults():
     detector.load_configuration({"wavelength": [0.5, 0.7, 1.2]}, mediator)
 
     assert np.isclose(detector.pixscale_mas, 6.4457752 * MAS)
-    assert np.all(detector.npix_multiplier == [1, 1, 1] * DIMENSIONLESS)
+    assert np.all(detector.npix_multiplier == [6, 6, 6] * DIMENSIONLESS)
     assert np.all(detector.DC == [3e-5, 3e-5, 3e-5] * DARK_CURRENT)
     assert np.all(detector.RN == [0.0, 0.0, 0.0] * READ_NOISE)
     assert np.all(detector.tread == [1000, 1000, 1000] * READ_TIME)
     assert np.all(detector.CIC == [1.3e-3, 1.3e-3, 1.3e-3] * CLOCK_INDUCED_CHARGE)
     assert np.all(detector.QE == [0.9, 0.9, 0.9] * QUANTUM_EFFICIENCY)  # defaults
     assert np.all(detector.dQE == [0.75, 0.75, 0.75] * DIMENSIONLESS)  # defaults
+
+
+def test_toy_model_detector_load_configuration_ifs_logs_npix_multiplier(caplog):
+    """Test that IFS mode logs the calculated npix_multiplier value and resolution."""
+    detector = ToyModelDetector()
+    mediator = MockMediator("IFS")
+
+    with caplog.at_level("INFO", logger="pyEDITH"):
+        detector.load_configuration({"wavelength": [0.5, 0.7, 1.2]}, mediator)
+
+    assert "IFS mode: npix_multiplier calculated as 6.00 (resolution=140)" in caplog.text
 
 
 # # ============================================================================
@@ -333,6 +357,7 @@ def test_eac_detector_load_configuration_imager_basic(
     mock_instrument,
     mock_detector,
     imager_eac_detector_parameters,
+    caplog,
 ):
     """Test basic EACDetector configuration loading in IMAGER mode."""
     mock_load_instrument.return_value = mock_instrument
@@ -341,7 +366,10 @@ def test_eac_detector_load_configuration_imager_basic(
     detector = EACDetector()
     mediator = MockMediator("IMAGER")
 
-    detector.load_configuration(parameters, mediator)
+    with caplog.at_level("INFO", logger="pyEDITH"):
+        detector.load_configuration(parameters, mediator)
+
+    assert "IMAGER mode: npix_multiplier set to 1" in caplog.text
 
     assert detector.pixscale_mas is not None
     assert detector.npix_multiplier == 1 * DIMENSIONLESS
@@ -376,6 +404,7 @@ def test_eac_detector_load_configuration_ifs_basic(
     mock_instrument,
     mock_detector,
     ifs_eac_detector_parameters,
+    caplog,
 ):
     """Test basic EACDetector configuration loading in IFS mode."""
     mock_load_instrument.return_value = mock_instrument
@@ -385,10 +414,13 @@ def test_eac_detector_load_configuration_ifs_basic(
     parameters = ifs_eac_detector_parameters.copy()
     mediator = MockMediator("IFS")
 
-    detector.load_configuration(parameters, mediator)
+    with caplog.at_level("INFO", logger="pyEDITH"):
+        detector.load_configuration(parameters, mediator)
+
+    assert "IFS mode: npix_multiplier calculated as 6.00 (resolution=140)" in caplog.text
 
     assert detector.pixscale_mas is not None
-    assert detector.npix_multiplier == 1 * DIMENSIONLESS
+    assert detector.npix_multiplier == 6 * DIMENSIONLESS
     assert detector.DC.unit == DARK_CURRENT
     assert detector.RN.unit == READ_NOISE
     assert detector.tread.unit == READ_TIME
