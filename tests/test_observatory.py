@@ -1059,6 +1059,150 @@ def test_ingest_from_hwome_non_finite_scalar_raises(monkeypatch):
         Observatory._ingest_from_hwome(eac_name="eac5")
 
 
+from unittest.mock import PropertyMock
+
+
+def _make_ifs_quantity_mock(quantity_value):
+    """Build a mock hwome node exposing `.q` (an astropy Quantity)."""
+    node = MagicMock()
+    node.q = quantity_value
+    return node
+
+
+def _rand_ifs_search_configuration(channel_type, wavelength_range_nm, center_nm):
+    """Search configuration returning randomized DI and IFS channel/filter names."""
+    if channel_type == "cg_di":
+        return {
+            "CI_ALPHA_DI": {
+                "CI_FULL_Q73": {
+                    "path": "CI.CI_ALPHA_DI.CI_FULL_Q73",
+                    "center": 0.53 * u.um,
+                    "width": 0.14 * u.um,
+                }
+            }
+        }
+    if channel_type == "cg_ifs":
+        return {
+            "CI_BETA_IFS": {
+                "CI_FULL_X19": {
+                    "path": "CI.CI_BETA_IFS.CI_FULL_X19",
+                    "center": 0.58 * u.um,
+                    "width": 0.17 * u.um,
+                }
+            }
+        }
+    return {}
+
+
+def test_ingest_from_hwome_ifs_uses_spaxel_spatial_angle(monkeypatch):
+    """IFS channels use LensletArray.spaxel_spatial_angle in mas rather than
+    pixel_pitch / focal_length."""
+    fake_system = _make_fake_hwome_system()
+
+    di_chan = MagicMock()
+    di_chan.Detector.pixel_pitch.v = _masked_scalar(8.4e-6)
+    di_chan.focal_length.v = _masked_scalar(37.5)
+    di_chan.Detector.dark_current.v = _masked_scalar(4.2e-6)
+    di_chan.Detector.read_noise.v = _masked_scalar(0.14)
+    di_chan.Detector.cic.v = _masked_scalar(9.1e-4)
+
+    ifs_chan = MagicMock()
+    ifs_chan.Detector.pixel_pitch.v = _masked_scalar(2.7e-3)
+    ifs_chan.focal_length.v = _masked_scalar(8.4e5)
+    ifs_chan.Detector.dark_current.v = _masked_scalar(7.8e-6)
+    ifs_chan.Detector.read_noise.v = _masked_scalar(0.23)
+    ifs_chan.Detector.cic.v = _masked_scalar(1.9e-3)
+    ifs_chan.LensletArray.spaxel_spatial_angle = _make_ifs_quantity_mock(9.4 * u.mas)
+
+    def resolve_side_effect(path):
+        if path == "CI.CI_BETA_IFS":
+            return ifs_chan
+        return di_chan
+
+    fake_system.resolve = MagicMock(side_effect=resolve_side_effect)
+    install_fake_hwome(monkeypatch, fake_system, _rand_ifs_search_configuration)
+
+    result = Observatory._ingest_from_hwome(eac_name="eac5")
+
+    assert "beta" in result["IFS"]
+    ifs_cfg = result["IFS"]["beta"]
+    assert isinstance(ifs_cfg["pixscale_mas"], float)
+    assert ifs_cfg["pixscale_mas"] == pytest.approx(9.4)
+
+
+def test_ingest_from_hwome_ifs_converts_spaxel_angle_units_to_mas(monkeypatch):
+    """spaxel_spatial_angle provided in arcsec is converted to mas."""
+    fake_system = _make_fake_hwome_system()
+
+    ifs_chan = MagicMock()
+    ifs_chan.Detector.dark_current.v = _masked_scalar(3.1e-6)
+    ifs_chan.Detector.read_noise.v = _masked_scalar(0.08)
+    ifs_chan.Detector.cic.v = _masked_scalar(6.4e-4)
+    ifs_chan.LensletArray.spaxel_spatial_angle = _make_ifs_quantity_mock(
+        0.0238 * u.arcsec
+    )
+
+    fake_system.resolve = MagicMock(return_value=ifs_chan)
+
+    def ifs_only_search(channel_type, wavelength_range_nm, center_nm):
+        if channel_type == "cg_ifs":
+            return {
+                "CI_GAMMA_IFS": {
+                    "CI_FULL_Z84": {
+                        "path": "CI.CI_GAMMA_IFS.CI_FULL_Z84",
+                        "center": 1.37 * u.um,
+                        "width": 0.29 * u.um,
+                    }
+                }
+            }
+        return {}
+
+    install_fake_hwome(monkeypatch, fake_system, ifs_only_search)
+
+    result = Observatory._ingest_from_hwome(eac_name="eac5")
+
+    assert result["IFS"]["gamma"]["pixscale_mas"] == pytest.approx(23.8)
+
+
+def test_ingest_from_hwome_ifs_missing_spaxel_spatial_angle_raises(monkeypatch):
+    """An IFS channel missing LensletArray.spaxel_spatial_angle raises ValueError."""
+    fake_system = _make_fake_hwome_system()
+
+    ifs_chan = MagicMock()
+    ifs_chan.Detector.dark_current.v = _masked_scalar(5.5e-6)
+    ifs_chan.Detector.read_noise.v = _masked_scalar(0.11)
+    ifs_chan.Detector.cic.v = _masked_scalar(8.7e-4)
+
+    lenslet_array = MagicMock()
+    type(lenslet_array).spaxel_spatial_angle = PropertyMock(
+        side_effect=KeyError("spaxel_spatial_angle")
+    )
+    ifs_chan.LensletArray = lenslet_array
+
+    fake_system.resolve = MagicMock(return_value=ifs_chan)
+
+    def ifs_only_search(channel_type, wavelength_range_nm, center_nm):
+        if channel_type == "cg_ifs":
+            return {
+                "CI_DELTA_IFS": {
+                    "CI_FULL_M41": {
+                        "path": "CI.CI_DELTA_IFS.CI_FULL_M41",
+                        "center": 0.67 * u.um,
+                        "width": 0.12 * u.um,
+                    }
+                }
+            }
+        return {}
+
+    install_fake_hwome(monkeypatch, fake_system, ifs_only_search)
+
+    with pytest.raises(
+        ValueError,
+        match=r"\[eac5\] IFS channel CI_DELTA_IFS has no LensletArray\.spaxel_spatial_angle in hwome",
+    ):
+        Observatory._ingest_from_hwome(eac_name="eac5")
+
+
 # ============================================================================
 # Tests for Observatory.validate_engineering_config
 # ============================================================================

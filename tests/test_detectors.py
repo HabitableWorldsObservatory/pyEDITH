@@ -386,20 +386,29 @@ def test_eac_detector_diameter_mismatch_recalculates_pixscale(
 
     # 1. The warning must have fired.
     assert any(
-        "Recalculating pixel scale" in record.message for record in caplog.records
+        "Diameter value has been overwritten." in record.message
+        for record in caplog.records
     ), "Expected a pixel-scale recalculation warning, but none was logged."
 
     # 2. The pixscale must be the RECOMPUTED lambda/D value,
     #    NOT the raw 10.0 mas from fake_eac_config["IMAGER"]["VIS"]["pixscale_mas"].
     #    Recomputation uses the MEDIATOR's diameter (8.0 m), not the config's 6.0.
+
+    # 12/16/2026 patch= scales the input by the diameter ratio, does not necessarily imply Nyquist
     expected_pixscale = (
-        0.5
-        * lambda_d_to_arcsec(
-            1 * LAMBDA_D,
-            0.5e-6 * LENGTH,
-            (8.0 * LENGTH).to(LENGTH),
-        )
-    ).to(MAS)
+        fake_eac_config["IMAGER"]["VIS"]["pixscale_mas"]
+        * MAS
+        * fake_eac_config["diameter"]
+        / 8
+    )
+    # expected_pixscale = (
+    #     0.5
+    #     * lambda_d_to_arcsec(
+    #         1 * LAMBDA_D,
+    #         0.5 * WAVELENGTH,
+    #         (8.0 * LENGTH).to(LENGTH),
+    #     )
+    # ).to(MAS)
 
     assert np.isclose(detector.pixscale_mas.value, expected_pixscale.value), (
         f"Pixel scale was not recomputed correctly: "

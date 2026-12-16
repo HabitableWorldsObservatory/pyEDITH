@@ -346,16 +346,28 @@ class EACDetector(Detector):
         # Recalculate pixel scale if diameter is different
         if mediator.get_telescope_parameter("diameter").value != eac_config["diameter"]:
             logger.warning(
-                "Diameter value has been overwritten. Recalculating pixel scale..."
+                "Diameter value has been overwritten. Scaling pixel scale by the diameter ratio..."
             )
+
             self.DEFAULT_CONFIG["pixscale_mas"] = (
-                0.5
-                * lambda_d_to_arcsec(
-                    1 * LAMBDA_D,
-                    0.5 * WAVELENGTH,
-                    mediator.get_telescope_parameter("diameter").to(LENGTH),
-                )
-            ).to(MAS)
+                channel_config["pixscale_mas"]
+                * MAS
+                * eac_config["diameter"]
+                * LENGTH
+                / mediator.get_telescope_parameter("diameter").to(LENGTH)
+            )
+            # logger.warning(
+            #     "Diameter value has been overwritten. Recalculating pixel scale assuming Nyquist sampling..."
+            # )
+
+            # self.DEFAULT_CONFIG["pixscale_mas"] = (
+            #     0.5
+            #     * lambda_d_to_arcsec(
+            #         1 * LAMBDA_D,
+            #         0.5 * WAVELENGTH,
+            #         mediator.get_telescope_parameter("diameter").to(LENGTH),
+            #     )
+            # ).to(MAS)
 
         self.DEFAULT_CONFIG["tread"] = (
             np.full_like(

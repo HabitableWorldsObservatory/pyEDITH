@@ -905,8 +905,24 @@ class Observatory(ABC):  # abstract class
                 nav_chan = system.resolve("CI." + chan_name)
 
                 short_name = chan_name[len("CI_") : -len(suffix)].lower()
-                configuration_by_obs[short_name] = {
-                    "pixscale_mas": float(
+
+                if observation_type == "IFS":
+                    # A lenslet IFS samples the sky with its spaxels; the detector
+                    # pixels behind the lenslets sample the spectra, not the sky.
+                    # For IFS mode, we use then the spaxel spatial angle as the pixscale.
+                    try:
+                        spaxel = nav_chan.LensletArray.spaxel_spatial_angle
+                    except KeyError as err:
+                        raise ValueError(
+                            f"[{eac_name}] IFS channel {chan_name} has no "
+                            "LensletArray.spaxel_spatial_angle in hwome, so its "
+                            "sky sampling is unknown."
+                        ) from err
+                    pixscale_mas = _scalar_from_hwome(
+                        spaxel.q.to(u.mas).value, "spaxel_spatial_angle", eac_name
+                    )
+                else:
+                    pixscale_mas = float(
                         (
                             _scalar_from_hwome(
                                 nav_chan.Detector.pixel_pitch.v, "pixel_pitch", eac_name
@@ -918,7 +934,9 @@ class Observatory(ABC):  # abstract class
                         )
                         .to(u.mas)
                         .value
-                    ),
+                    )
+                configuration_by_obs[short_name] = {
+                    "pixscale_mas": pixscale_mas,
                     "dc": _scalar_from_hwome(
                         nav_chan.Detector.dark_current.v, "dark_current", eac_name
                     ),  # ct/px/s
