@@ -218,7 +218,7 @@ class EACDetector(Detector):
     # them; if they try, fill_parameters will warn and keep the YAML value.
     # Anything not listed here  remains user-editable.
     LOCKED_KEYS: set = {
-        "npix_multiplier",
+        # "npix_multiplier",
         "DC",
         "RN",
         "tread",

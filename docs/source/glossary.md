@@ -75,7 +75,7 @@ where `omega_lod` is the solid angle of the photometric aperture.
 | Variable Name   | Length    | Unit                        | Meaning                                           | User Editable |
 | --------------- | --------- | --------------------------- | ------------------------------------------------- | ------------- |
 | pixscale_mas    | Scalar    | Milliarcsecond              | Detector pixel scale                              | Yes           |
-| npix_multiplier | Scalar | Dimensionless               | Number of detector pixels per image plane "pixel" | Yes (Toymodel only)           |
+| npix_multiplier | Scalar | Dimensionless               | Number of detector pixels per image plane "pixel" | Yes          |
 | DC              | [nlambda] | Electron / (Pixel * Second) | Dark current                                      | Yes (Toymodel only)                 |
 | RN              | [nlambda] | Electron / (Pixel * Read)   | Read noise                                        |  Yes (Toymodel only)                |
 | tread           | [nlambda] | Second                      | Read time                                         |  Yes (Toymodel only)                 |
