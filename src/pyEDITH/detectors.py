@@ -161,6 +161,10 @@ class ToyModelDetector(Detector):
 
         # Calculate default detector pixel scale based on telescope diameter
         # Uses 0.5 * lambda/D at reference wavelength of 0.5 microns
+        logger.warning(
+            "Calculating pixel scale assuming Nyquist sampling at 500 nm reference wavelength..."
+        )
+
         self.DEFAULT_CONFIG["pixscale_mas"] = (
             0.5
             * lambda_d_to_arcsec(
@@ -341,13 +345,32 @@ class EACDetector(Detector):
 
         # PIXEL SCALE: get it from the YAML files, or assume one
 
-        self.DEFAULT_CONFIG["pixscale_mas"] = channel_config["pixscale_mas"] * MAS
-
-        # Recalculate pixel scale if diameter is different
-        if mediator.get_telescope_parameter("diameter").value != eac_config["diameter"]:
+        # 12/17/2026 = EAC5 YAML files are not consistent for pixscale
+        # calculation in IMAGER mode, so there we override with Nyquist
+        # sampling at the telescope's actual diameter. IFS pixscale_mas is
+        # the spaxel size, a physical property of the IFS design -- it is
+        # taken from the YAML file, scaled by the diameter ratio in case the
+        # EAC config was generated for a different telescope diameter than
+        # the one actually in use (a no-op, i.e. multiplied by 1, when they
+        # already match).
+        if obs_mode == "IMAGER":
             logger.warning(
-                "Diameter value has been overwritten. Scaling pixel scale by the diameter ratio..."
+                "Calculating pixel scale assuming Nyquist sampling at 500 nm reference wavelength..."
             )
+
+            self.DEFAULT_CONFIG["pixscale_mas"] = (
+                0.5
+                * lambda_d_to_arcsec(
+                    1 * LAMBDA_D,
+                    0.5 * WAVELENGTH,
+                    mediator.get_telescope_parameter("diameter").to(LENGTH),
+                )
+            ).to(MAS)
+        else:
+            if mediator.get_telescope_parameter("diameter").value != eac_config["diameter"]:
+                logger.warning(
+                    "Diameter value has been overwritten. Scaling pixel scale by the diameter ratio..."
+                )
 
             self.DEFAULT_CONFIG["pixscale_mas"] = (
                 channel_config["pixscale_mas"]
@@ -356,18 +379,6 @@ class EACDetector(Detector):
                 * LENGTH
                 / mediator.get_telescope_parameter("diameter").to(LENGTH)
             )
-            # logger.warning(
-            #     "Diameter value has been overwritten. Recalculating pixel scale assuming Nyquist sampling..."
-            # )
-
-            # self.DEFAULT_CONFIG["pixscale_mas"] = (
-            #     0.5
-            #     * lambda_d_to_arcsec(
-            #         1 * LAMBDA_D,
-            #         0.5 * WAVELENGTH,
-            #         mediator.get_telescope_parameter("diameter").to(LENGTH),
-            #     )
-            # ).to(MAS)
 
         self.DEFAULT_CONFIG["tread"] = (
             np.full_like(
