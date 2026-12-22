@@ -513,9 +513,87 @@ def test_calculate_exposure_time_planet_below_noisefloor(
 
     assert np.isinf(mock_observation.exptime[0])
     assert any(
-        "Count rate of the planet smaller than the noise floor" in record.message
+        "Count rate of the planet smaller than SNR times the noise floor"
+        in record.message
         for record in caplog.records
         if record.levelno == logging.ERROR
+    )
+
+
+def _scale_noisefloor_to(mock_observation, mock_scene, mock_observatory, target):
+    """Rescale the coronagraph noise floor so that CRnf == target * CRp.
+
+    CRnf scales linearly with the noisefloor map when ez_PPF is infinite.
+    """
+    calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+    CRp = mock_observation.photon_counts["CRp"][0]
+    CRnf = mock_observation.photon_counts["CRnf"][0]
+    mock_observatory.coronagraph.noisefloor = (
+        mock_observatory.coronagraph.noisefloor * (target * CRp / CRnf)
+    )
+
+
+def test_calculate_exposure_time_planet_between_noisefloor_and_snr_noisefloor(
+    mock_observation, mock_scene, mock_observatory, caplog
+):
+    """CRnf < CRp < SNR*CRnf: target SNR unreachable -> infinity.
+
+    Regression test: after SNR was moved out of CRnf (v1.7.1) the gate was
+    left as CRp <= CRnf, and a negative science time plus the fixed overhead
+    could yield a spurious finite exposure time.
+    """
+    # CRnf = 0.5 * CRp, SNR = 7 -> CRnf < CRp < SNR * CRnf
+    _scale_noisefloor_to(mock_observation, mock_scene, mock_observatory, 0.5)
+
+    with caplog.at_level(logging.WARNING, logger="pyEDITH"):
+        calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+
+    CRp = mock_observation.photon_counts["CRp"][0]
+    CRnf = mock_observation.photon_counts["CRnf"][0]
+    snr = mock_observation.SNR[0].value
+    assert CRnf < CRp < snr * CRnf
+    assert np.isinf(mock_observation.exptime[0])
+    assert any(
+        "Count rate of the planet smaller than SNR times the noise floor"
+        in record.message
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    )
+
+
+def test_calculate_exposure_time_negative_science_time_not_masked_by_overhead(
+    mock_observation, mock_scene, mock_observatory
+):
+    """A negative science time must give infinity even if the fixed overhead
+    would make the total exposure time positive."""
+    _scale_noisefloor_to(mock_observation, mock_scene, mock_observatory, 0.5)
+    # Huge overhead and limit so that "science time + overhead" is positive
+    # and below td_limit: only the science-time check can catch this channel.
+    mock_observatory.telescope.toverhead_fixed = 1.0e30 * u.s
+    mock_observation.td_limit = 1.0e40 * u.s
+
+    calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+
+    sciencetime = mock_observation.validation_variables["sciencetime"][0]
+    assert sciencetime.value < 0
+    assert np.isinf(mock_observation.exptime[0])
+
+
+def test_calculate_exposure_time_above_snr_noisefloor_is_finite(
+    mock_observation, mock_scene, mock_observatory
+):
+    """Just above SNR*CRnf the exposure time stays finite and exceeds the
+    fixed overhead."""
+    snr = mock_observation.SNR[0].value
+    _scale_noisefloor_to(mock_observation, mock_scene, mock_observatory, 0.9 / snr)
+
+    calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+
+    exptime = mock_observation.exptime[0]
+    assert np.isfinite(exptime)
+    assert exptime > (
+        mock_observatory.telescope.toverhead_fixed
+        * mock_observatory.coronagraph.nrolls
     )
 
 

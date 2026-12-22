@@ -1009,15 +1009,28 @@ def calculate_exposure_time_or_snr(
             * u.electron
         )
 
+        # Science time (before overheads). A negative value means the
+        # target SNR cannot be reached at any exposure time (planet below
+        # SNR * noise floor). This must be checked BEFORE adding the fixed
+        # overhead, otherwise a negative science time can be turned into a
+        # spurious finite (and deceptively short) exposure time.
+        sciencetime_check = (observation.SNR**2 * cp_arr).to(u.s)
         exptime_arr = (
-            observation.SNR**2 * cp_arr * observatory.telescope.toverhead_multi
+            sciencetime_check * observatory.telescope.toverhead_multi
             + observatory.telescope.toverhead_fixed
         ).to(u.s)
 
         # Enforce limits
         exptime_arr = u.Quantity(
-            np.atleast_1d(np.where(exptime_arr < 0, np.inf, exptime_arr.value)), u.s
-        )  # set all negative values (if any) to infinity
+            np.atleast_1d(
+                np.where(
+                    (sciencetime_check.value < 0) | (exptime_arr.value < 0),
+                    np.inf,
+                    exptime_arr.value,
+                )
+            ),
+            u.s,
+        )  # negative science time (or total time) -> infinity
         exptime_arr = u.Quantity(
             np.atleast_1d(
                 np.where(exptime_arr > observation.td_limit, np.inf, exptime_arr.value)
@@ -1091,15 +1104,22 @@ def calculate_exposure_time_or_snr(
             "channels. Hardcoded infinity results."
         )
 
-    # Channels below the noise floor (exposure_time mode only)
+    # Channels below the noise floor (exposure_time mode only).
+    # Since v1.7.1 CRnf no longer includes the SNR factor, so the target SNR
+    # is unreachable when CRp <= SNR * CRnf (equivalent to the C ETC's
+    # CRp > SNR*CRnf gate).
     below_noise_floor = np.atleast_1d(
-        (pixel_valid_mask & phot_aperture_valid_mask & (CRp_arr <= CRnf_arr))
+        (
+            pixel_valid_mask
+            & phot_aperture_valid_mask
+            & (CRp_arr <= observation.SNR * CRnf_arr)
+        )
         if mode == "exposure_time"
         else np.zeros(len(observation.wavelength), dtype=bool)
     )
     if np.any(below_noise_floor):
         logger.error(
-            "Count rate of the planet smaller than the noise floor for one or more "
+            "Count rate of the planet smaller than SNR times the noise floor for one or more "
             "wavelength channels. Hardcoded infinity results."
         )
 
