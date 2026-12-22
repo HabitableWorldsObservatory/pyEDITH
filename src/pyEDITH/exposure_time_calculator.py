@@ -701,14 +701,19 @@ def calculate_exposure_time_or_snr(
     # that is why they are inverted
     # NOTE: Evaluate if int(round(iy)) is better than
     # np.floor. Kept np.floor for consistency
+    #
+    # Istar and noisefloor are (npix, npix, nlambda) cubes -- one map per
+    # wavelength, since the stellar angular diameter in lambda/D depends on
+    # wavelength -- so the wavelength index is indexed alongside (iy, ix).
+    ilam = np.arange(len(observation.wavelength))
     Istar_at_planet = np.atleast_1d(
-        observatory.coronagraph.Istar[iy_safe, ix_safe]
+        observatory.coronagraph.Istar[iy_safe, ix_safe, ilam]
     )  # dimensionless
     skytrans_at_planet = np.atleast_1d(
         observatory.coronagraph.skytrans[iy_safe, ix_safe]
     )  # dimensionless
     noisefloor_at_planet = np.atleast_1d(
-        observatory.coronagraph.noisefloor[iy_safe, ix_safe]
+        observatory.coronagraph.noisefloor[iy_safe, ix_safe, ilam]
     )  # dimensionless
 
     # NOTE: npsfratios == 1 in practice; iratio = 0 throughout.
@@ -735,19 +740,27 @@ def calculate_exposure_time_or_snr(
     # because measure_coronagraph_performance_at_IWA accepts scalar oneopixscale;
     # we call it in a list-comprehension to preserve the existing function signature) #TODO update after validation
 
-    det_results = [
-        measure_coronagraph_performance_at_IWA(
-            observatory.coronagraph.photometric_aperture_throughput,
-            observatory.coronagraph.Istar,
-            observatory.coronagraph.skytrans,
-            observatory.coronagraph.omega_lod,
-            npix,
-            observatory.coronagraph.xcenter,
-            observatory.coronagraph.ycenter,
-            oneopixscale_arcsec_arr[ilambd],
-        )
-        for ilambd in range(len(observation.wavelength))
-    ]
+    # Istar is a (npix, npix, nlambda) cube; measure_coronagraph_performance_at_IWA
+    # expects a single 2D map, so we pass this wavelength's slice.
+    with np.errstate(invalid="ignore"):
+        # Wavelengths whose stellar diameter fell outside the coronagraph's
+        # valid range have NaN Istar/noisefloor slices (see stellar_diam_valid
+        # mask below); np.max/np.where over an all-NaN slice raises a benign
+        # RuntimeWarning that we suppress here since those channels are
+        # overridden to infinity further down regardless.
+        det_results = [
+            measure_coronagraph_performance_at_IWA(
+                observatory.coronagraph.photometric_aperture_throughput,
+                observatory.coronagraph.Istar[:, :, ilambd],
+                observatory.coronagraph.skytrans,
+                observatory.coronagraph.omega_lod,
+                npix,
+                observatory.coronagraph.xcenter,
+                observatory.coronagraph.ycenter,
+                oneopixscale_arcsec_arr[ilambd],
+            )
+            for ilambd in range(len(observation.wavelength))
+        ]
 
     # Convert to Quantity arrays
     det_sep_pix_arr = u.Quantity([r[0] for r in det_results])
@@ -1103,7 +1116,27 @@ def calculate_exposure_time_or_snr(
             "wavelength channels. Hardcoded infinity results."
         )
 
-    invalid_mask = np.atleast_1d(out_of_bounds | small_aperture | below_noise_floor)
+    # Channels where the stellar angular diameter (in lambda/D) fell outside
+    # the coronagraph's valid diameter range for that wavelength. Default to
+    # "all valid" if the coronagraph does not expose this attribute (e.g. a
+    # test double / mock), so older callers keep working unchanged.
+    stellar_diam_valid = np.atleast_1d(
+        getattr(
+            observatory.coronagraph,
+            "stellar_diam_valid",
+            np.ones(len(observation.wavelength), dtype=bool),
+        )
+    )
+    stellar_diam_invalid = np.atleast_1d(~stellar_diam_valid)
+    if np.any(stellar_diam_invalid):
+        logger.error(
+            "Stellar angular diameter outside the coronagraph's valid range "
+            "for one or more wavelength channels. Hardcoded infinity results."
+        )
+
+    invalid_mask = np.atleast_1d(
+        out_of_bounds | small_aperture | below_noise_floor | stellar_diam_invalid
+    )
 
     if mode == "exposure_time":
         exptime_vals = np.atleast_1d(observation.exptime.to_value(u.s)).astype(float)
@@ -1154,6 +1187,9 @@ def calculate_exposure_time_or_snr(
         "lod_rad": lod_rad_arr,
         "lod_arcsec": lod_arcsec_arr,
         "detpixscale_lod": detpixscale_lod_arr,
+        "stellar_diam_lod": getattr(
+            observatory.coronagraph, "stellar_angular_diameter_lod", None
+        ),
         "oneopixscale_arcsec": oneopixscale_arcsec_arr,
         "ix": ix_arr,
         "iy": iy_arr,

@@ -177,24 +177,27 @@ def mock_observatory():
         DIMENSIONLESS,
     )
     observatory.coronagraph.PSFpeak = u.Quantity(0.01625, DIMENSIONLESS)
+    # Istar/noisefloor are (npix, npix, nlambda) -- one map per wavelength.
+    # This fixture's observation has a single wavelength, so nlambda=1.
     observatory.coronagraph.Istar = u.Quantity(
         [
-            [1.70625e-15, 1.70625e-15, 1.70625e-15, 1.70625e-15],
-            [1.70625e-15, 1.70625e-15, 1.70625e-15, 1.70625e-15],
-            [1.70625e-15, 1.70625e-15, 1.70625e-15, 1.70625e-15],
-            [1.70625e-15, 1.70625e-15, 1.70625e-15, 1.70625e-15],
+            [[1.70625e-15], [1.70625e-15], [1.70625e-15], [1.70625e-15]],
+            [[1.70625e-15], [1.70625e-15], [1.70625e-15], [1.70625e-15]],
+            [[1.70625e-15], [1.70625e-15], [1.70625e-15], [1.70625e-15]],
+            [[1.70625e-15], [1.70625e-15], [1.70625e-15], [1.70625e-15]],
         ],
         DIMENSIONLESS,
     )
     observatory.coronagraph.noisefloor = u.Quantity(
         [
-            [5.11875e-17, 5.11875e-17, 5.11875e-17, 5.11875e-17],
-            [5.11875e-17, 5.11875e-17, 5.11875e-17, 5.11875e-17],
-            [5.11875e-17, 5.11875e-17, 5.11875e-17, 5.11875e-17],
-            [5.11875e-17, 5.11875e-17, 5.11875e-17, 5.11875e-17],
+            [[5.11875e-17], [5.11875e-17], [5.11875e-17], [5.11875e-17]],
+            [[5.11875e-17], [5.11875e-17], [5.11875e-17], [5.11875e-17]],
+            [[5.11875e-17], [5.11875e-17], [5.11875e-17], [5.11875e-17]],
+            [[5.11875e-17], [5.11875e-17], [5.11875e-17], [5.11875e-17]],
         ],
         DIMENSIONLESS,
     )
+    observatory.coronagraph.stellar_diam_valid = np.ones(1, dtype=bool)
 
     return observatory
 
@@ -558,6 +561,92 @@ def test_calculate_exposure_time_planet_outside_yip_image(
     )
 
 
+def test_calculate_exposure_time_stellar_diam_invalid(
+    mock_observation, mock_scene, mock_observatory, caplog
+):
+    """Test that an invalid stellar angular diameter returns infinity."""
+    mock_observatory.coronagraph.stellar_diam_valid = np.zeros(1, dtype=bool)
+
+    with caplog.at_level(logging.WARNING, logger="pyEDITH"):
+        calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+
+    assert np.isinf(mock_observation.exptime[0])
+    assert any(
+        "Stellar angular diameter outside the coronagraph's valid range"
+        in record.message
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    )
+
+
+def test_calculate_snr_stellar_diam_invalid(
+    mock_observation, mock_scene, mock_observatory, caplog
+):
+    """Test that an invalid stellar angular diameter returns infinity in SNR mode."""
+    mock_observation.obstime = 10 * u.hr
+    mock_observatory.coronagraph.stellar_diam_valid = np.zeros(1, dtype=bool)
+
+    with caplog.at_level(logging.WARNING, logger="pyEDITH"):
+        calculate_exposure_time_or_snr(
+            mock_observation, mock_scene, mock_observatory, mode="signal_to_noise"
+        )
+
+    assert np.isinf(mock_observation.fullsnr[0])
+    assert any(
+        "Stellar angular diameter outside the coronagraph's valid range"
+        in record.message
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    )
+
+
+def test_calculate_exposure_time_stellar_diam_valid_missing_defaults_to_valid(
+    mock_observation, mock_scene, mock_observatory, caplog
+):
+    """Test that a coronagraph without stellar_diam_valid is treated as fully valid."""
+    del mock_observatory.coronagraph.stellar_diam_valid
+
+    with caplog.at_level(logging.WARNING, logger="pyEDITH"):
+        calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+
+    assert not np.isinf(mock_observation.exptime[0])
+    assert not any(
+        "Stellar angular diameter outside the coronagraph's valid range"
+        in record.message
+        for record in caplog.records
+    )
+
+
+def test_calculate_exposure_time_stellar_diam_invalid_ifs_partial(
+    mock_observation, mock_scene, mock_observatory, caplog
+):
+    """Test that only the invalid wavelength channels become infinite in IFS mode."""
+    mock_observatory.observing_mode = "IFS"
+    mock_observation.wavelength = [0.5, 0.6, 0.7] * u.um
+    mock_observatory.coronagraph.Istar = np.repeat(
+        mock_observatory.coronagraph.Istar, 3, axis=2
+    )
+    mock_observatory.coronagraph.noisefloor = np.repeat(
+        mock_observatory.coronagraph.noisefloor, 3, axis=2
+    )
+    mock_observatory.coronagraph.stellar_diam_valid = np.array(
+        [True, False, True], dtype=bool
+    )
+
+    with caplog.at_level(logging.WARNING, logger="pyEDITH"):
+        calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
+
+    assert not np.isinf(mock_observation.exptime[0])
+    assert np.isinf(mock_observation.exptime[1])
+    assert not np.isinf(mock_observation.exptime[2])
+    assert any(
+        "Stellar angular diameter outside the coronagraph's valid range"
+        in record.message
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    )
+
+
 # ============================================================================
 # Tests for calculate_exposure_time_or_snr - Bandwidth handling
 # ============================================================================
@@ -593,6 +682,15 @@ def test_calculate_exposure_time_ifs_mode(
     """Test that IFS mode handles multiple wavelengths correctly."""
     mock_observatory.observing_mode = "IFS"
     mock_observation.wavelength = [0.5, 0.6, 0.7] * u.um
+    # Istar/noisefloor are (npix, npix, nlambda); broadcast the fixture's
+    # single-wavelength maps to the 3 wavelengths used by this test.
+    mock_observatory.coronagraph.Istar = np.repeat(
+        mock_observatory.coronagraph.Istar, 3, axis=2
+    )
+    mock_observatory.coronagraph.noisefloor = np.repeat(
+        mock_observatory.coronagraph.noisefloor, 3, axis=2
+    )
+    mock_observatory.coronagraph.stellar_diam_valid = np.ones(3, dtype=bool)
 
     calculate_exposure_time_or_snr(mock_observation, mock_scene, mock_observatory)
 

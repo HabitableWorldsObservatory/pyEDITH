@@ -16,6 +16,7 @@ from pyEDITH.units import (
     ARCSEC,
 )
 from unittest.mock import patch, MagicMock
+from lod_unit import lod
 import logging
 
 # ============================================================================
@@ -267,7 +268,9 @@ def test_toy_model_load_configuration_basic_parameters(
             | (coronagraph.photometric_aperture_throughput == 0.0 * DIMENSIONLESS)
         )
         assert np.isclose(coronagraph.PSFpeak, 0.025 * 0.7 * DIMENSIONLESS)
-        assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix)
+        # Istar/noisefloor are (npix, npix, nlambda); MockMediator_IMAGER
+        # provides a single wavelength, so nlambda == 1 here.
+        assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix, 1)
         assert np.allclose(coronagraph.Istar.value, 1e-10 * 0.025 * 0.7, rtol=1e-6)
         assert coronagraph.Istar.unit == DIMENSIONLESS
         assert any(
@@ -277,11 +280,13 @@ def test_toy_model_load_configuration_basic_parameters(
             for record in caplog.records
         )
 
-        assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix)
+        assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix, 1)
         assert np.allclose(
             coronagraph.noisefloor.value, 0.05 * 1e-10 * 0.025 * 0.7, rtol=1e-6
         )
         assert coronagraph.noisefloor.unit == DIMENSIONLESS
+        assert coronagraph.stellar_diam_valid.shape == (1,)
+        assert np.all(coronagraph.stellar_diam_valid)
 
 
 def test_toy_model_load_configuration_noisefloor_ppf_raises_error(
@@ -414,10 +419,15 @@ def test_toy_model_load_configuration_ifs_basic_parameters(
             | (coronagraph.photometric_aperture_throughput == 0.0 * DIMENSIONLESS)
         )
 
-        # --- PSF peak / stellar intensity / noisefloor (2D, wavelength-agnostic) ---
+        # --- PSF peak / stellar intensity / noisefloor ---
+        # Istar/noisefloor are (npix, npix, nlambda); the toy model's value does
+        # not depend on wavelength, but the array is broadcast to one slice per
+        # wavelength point (MockMediator_IFS provides 3) so that every
+        # Coronagraph subclass exposes the same dimensionality downstream.
         assert np.isclose(coronagraph.PSFpeak, 0.025 * 0.7 * DIMENSIONLESS)
 
-        assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix)
+        nlambda = len(mediator.get_observation_parameter("wavelength"))
+        assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix, nlambda)
         assert np.allclose(coronagraph.Istar.value, 1e-10 * 0.025 * 0.7, rtol=1e-6)
         assert coronagraph.Istar.unit == DIMENSIONLESS
 
@@ -428,11 +438,17 @@ def test_toy_model_load_configuration_ifs_basic_parameters(
             for record in caplog.records
         )
 
-        assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix)
+        assert coronagraph.noisefloor.shape == (
+            coronagraph.npix,
+            coronagraph.npix,
+            nlambda,
+        )
         assert np.allclose(
             coronagraph.noisefloor.value, 0.05 * 1e-10 * 0.025 * 0.7, rtol=1e-6
         )
         assert coronagraph.noisefloor.unit == DIMENSIONLESS
+        assert coronagraph.stellar_diam_valid.shape == (nlambda,)
+        assert np.all(coronagraph.stellar_diam_valid)
 
 
 def test_toy_model_load_configuration_ifs_array_shapes_match_npsfratios(
@@ -474,10 +490,12 @@ def test_toy_model_load_configuration_ifs_array_shapes_match_npsfratios(
     assert coronagraph.omega_lod.shape[-1] == npsfratios
     assert coronagraph.photometric_aperture_throughput.shape[-1] == npsfratios
 
-    # Sanity check against the IMAGER path: the 2D (non-spectral) products keep
-    # their shape regardless of the number of wavelengths.
-    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix)
-    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix)
+    # Istar/noisefloor, unlike omega_lod/photometric_aperture_throughput, ARE
+    # sized by the number of wavelengths (nwave): each wavelength has its own
+    # stellar-intensity map in general (CoronagraphYIP), and the toy model
+    # matches that shape even though its value does not vary with wavelength.
+    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix, nwave)
+    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix, nwave)
     assert coronagraph.skytrans.shape == (coronagraph.npix, coronagraph.npix)
 
 
@@ -728,6 +746,8 @@ def test_coronagraph_yip_load_configuration_imager_basic_parameters(
     assert hasattr(coronagraph, "Istar")
     assert hasattr(coronagraph, "noisefloor")
 
+    # Istar/noisefloor are (npix, npix, nlambda); MockMediator_IMAGER provides
+    # a single wavelength, so nlambda == 1 here.
     assert coronagraph.r.shape == (coronagraph.npix, coronagraph.npix)
     assert coronagraph.omega_lod.shape == (coronagraph.npix, coronagraph.npix, 1)
     assert coronagraph.skytrans.shape == (coronagraph.npix, coronagraph.npix)
@@ -736,8 +756,8 @@ def test_coronagraph_yip_load_configuration_imager_basic_parameters(
         coronagraph.npix,
         1,
     )
-    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix)
-    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix)
+    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix, 1)
+    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix, 1)
     assert not np.all(coronagraph.omega_lod == 0)
     assert not np.all(coronagraph.skytrans == 0)
     assert not np.all(coronagraph.photometric_aperture_throughput == 0)
@@ -745,6 +765,8 @@ def test_coronagraph_yip_load_configuration_imager_basic_parameters(
     assert coronagraph.omega_lod.unit == LAMBDA_D**2
     assert coronagraph.noisefloor.unit == DIMENSIONLESS
     assert np.all(coronagraph.skytrans == yippy_coronagraph.sky_trans() * DIMENSIONLESS)
+    assert coronagraph.stellar_diam_valid.shape == (1,)
+    assert coronagraph.stellar_diam_valid[0]
 
     assert len(coronagraph.coronagraph_optical_throughput) == 1
     assert np.isclose(coronagraph.coronagraph_optical_throughput.value, 0.394770896)
@@ -817,7 +839,7 @@ def test_coronagraph_yip_load_configuration_imager_custom_noisefloor_ppf(
         for record in caplog.records
     )
 
-    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix)
+    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix, 1)
     assert coronagraph.noisefloor.unit == DIMENSIONLESS
     assert np.allclose(
         coronagraph.noisefloor,
@@ -904,6 +926,9 @@ def test_coronagraph_yip_load_configuration_imager_az_avg_false(
     stellar_intens_tmp = MagicMock(side_effect=original_stellar_intens)
     stellar_intens_tmp.center_x = original_stellar_intens.center_x
     stellar_intens_tmp.center_y = original_stellar_intens.center_y
+    # Preserve the real stellar-diameter grid: load_configuration reads
+    # yippy_obj.stellar_intens.diams to determine the valid diameter range.
+    stellar_intens_tmp.diams = original_stellar_intens.diams
     monkeypatch.setattr(yippy_coronagraph, "stellar_intens", stellar_intens_tmp)
     monkeypatch.setattr(
         yippy_coronagraph,
@@ -922,10 +947,59 @@ def test_coronagraph_yip_load_configuration_imager_az_avg_false(
     yippy_coronagraph.stellar_intens.assert_called_once()
     yippy_coronagraph.core_mean_intensity_map.assert_not_called()
 
-    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix)
+    # Istar is (npix, npix, nlambda); MockMediator_IMAGER provides a single
+    # wavelength, so nlambda == 1 here.
+    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix, 1)
     assert coronagraph.Istar.unit == DIMENSIONLESS
     assert not np.all(coronagraph.Istar == 0)
-    assert coronagraph.Istar.ndim == 2
+    assert coronagraph.Istar.ndim == 3
+
+
+def test_coronagraph_yip_rejects_out_of_bounds_stellar_diameter(
+    yippy_coronagraph, caplog, imager_yipcoronagraph_basic_params
+):
+    """A stellar angular diameter outside the YIP's own stellar-diameter grid
+    is not fatal: it is logged as a warning, the Istar/noisefloor slice for
+    that wavelength is set to NaN, and stellar_diam_valid is False for it so
+    the exposure time calculator reports infinity downstream (rather than
+    crashing the whole observation over one bad wavelength channel)."""
+
+    diams = np.asarray(yippy_coronagraph.stellar_intens.diams.value)
+
+    class BigStarMediator(MockMediator_IMAGER):
+        def get_scene_parameter(self, param):
+            if param == "stellar_angular_diameter_arcsec":
+                return 1.0 * ARCSEC  # absurdly large -> lod beyond the YIP grid
+            return 1.0
+
+    coronagraph = CoronagraphYIP(yippy_coro=yippy_coronagraph)
+    parameters = imager_yipcoronagraph_basic_params.copy()
+
+    with caplog.at_level(logging.WARNING, logger="pyEDITH"):
+        coronagraph.load_configuration(parameters, BigStarMediator())
+
+    assert coronagraph.stellar_angular_diameter_lod.value[0] > diams.max()
+    assert coronagraph.stellar_diam_valid.shape == (1,)
+    assert not coronagraph.stellar_diam_valid[0]
+    assert np.all(np.isnan(coronagraph.Istar.value))
+    assert np.all(np.isnan(coronagraph.noisefloor.value))
+    assert any(
+        "outside the YIP's valid range" in record.message for record in caplog.records
+    )
+
+
+def test_coronagraph_yip_accepts_in_range_stellar_diameter(
+    yippy_coronagraph, imager_yipcoronagraph_basic_params
+):
+    """A stellar angular diameter within the YIP's stellar-diameter grid is
+    valid for all wavelengths and does not warn."""
+
+    coronagraph = CoronagraphYIP(yippy_coro=yippy_coronagraph)
+    parameters = imager_yipcoronagraph_basic_params.copy()
+    coronagraph.load_configuration(parameters, MockMediator_IMAGER())
+
+    assert np.all(coronagraph.stellar_diam_valid)
+    assert not np.any(np.isnan(coronagraph.Istar.value))
 
 
 # ============================================================================
@@ -975,6 +1049,9 @@ def test_coronagraph_yip_load_configuration_ifs_basic_parameters(
     assert hasattr(coronagraph, "Istar")
     assert hasattr(coronagraph, "noisefloor")
 
+    # Istar/noisefloor are (npix, npix, nlambda); MockMediator_IFS provides 3
+    # wavelengths, one stellar-intensity map each.
+    nlambda = len(mediator.get_observation_parameter("wavelength"))
     assert coronagraph.r.shape == (coronagraph.npix, coronagraph.npix)
     assert coronagraph.omega_lod.shape == (coronagraph.npix, coronagraph.npix, 1)
     assert coronagraph.skytrans.shape == (coronagraph.npix, coronagraph.npix)
@@ -983,8 +1060,8 @@ def test_coronagraph_yip_load_configuration_ifs_basic_parameters(
         coronagraph.npix,
         1,
     )
-    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix)
-    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix)
+    assert coronagraph.Istar.shape == (coronagraph.npix, coronagraph.npix, nlambda)
+    assert coronagraph.noisefloor.shape == (coronagraph.npix, coronagraph.npix, nlambda)
     assert not np.all(coronagraph.omega_lod == 0)
     assert not np.all(coronagraph.skytrans == 0)
     assert not np.all(coronagraph.photometric_aperture_throughput == 0)
@@ -992,6 +1069,8 @@ def test_coronagraph_yip_load_configuration_ifs_basic_parameters(
     assert coronagraph.omega_lod.unit == LAMBDA_D**2
     assert coronagraph.noisefloor.unit == DIMENSIONLESS
     assert np.all(coronagraph.skytrans == yippy_coronagraph.sky_trans() * DIMENSIONLESS)
+    assert coronagraph.stellar_diam_valid.shape == (nlambda,)
+    assert np.all(coronagraph.stellar_diam_valid)
 
     assert len(coronagraph.coronagraph_optical_throughput) == 3
     assert np.isclose(
@@ -1284,6 +1363,7 @@ def test_coronagraph_yip_missing_bandwidth_warning(
     mock_yippy.core_area_map.return_value = np.ones((100, 100))
     mock_yippy.throughput_map.return_value = np.ones((100, 100))
     mock_yippy.core_mean_intensity_map.return_value = np.ones((100, 100))
+    mock_yippy.stellar_intens.diams = np.array([0.0, 1.0]) * lod
 
     coronagraph = CoronagraphYIP(yippy_coro=mock_yippy)
     parameters = ifs_yipcoronagraph_basic_params.copy()
@@ -1314,8 +1394,9 @@ def test_coronagraph_yip_missing_bandwidth_warning(
 def valid_coronagraph():
     """Fixture providing a coronagraph with valid configuration."""
     coronagraph = ToyModelCoronagraph()
-    coronagraph.Istar = np.ones((100, 100)) * DIMENSIONLESS
-    coronagraph.noisefloor = np.ones((100, 100)) * DIMENSIONLESS
+    coronagraph.Istar = np.ones((100, 100, 1)) * DIMENSIONLESS
+    coronagraph.noisefloor = np.ones((100, 100, 1)) * DIMENSIONLESS
+    coronagraph.stellar_diam_valid = np.ones(1, dtype=bool)
     coronagraph.psf_trunc_ratio = 0.3 * DIMENSIONLESS
     coronagraph.photometric_aperture_throughput = np.ones((100, 100, 1)) * DIMENSIONLESS
     coronagraph.omega_lod = np.ones((100, 100, 1)) * LAMBDA_D**2
@@ -1400,4 +1481,61 @@ def test_validate_configuration_photometric_aperture_radius_units(valid_coronagr
     delattr(valid_coronagraph, "psf_trunc_ratio")
     valid_coronagraph.photometric_aperture_radius = 0.2 * LAMBDA_D
     # should validate correctly
+    valid_coronagraph.validate_configuration()
+
+
+def test_validate_configuration_istar_wrong_ndim(valid_coronagraph):
+    """Test that an Istar cube without 3 dimensions raises ValueError."""
+    valid_coronagraph.Istar = np.ones((100, 100)) * DIMENSIONLESS
+    with pytest.raises(
+        ValueError,
+        match=r"Coronagraph\.Istar must have shape \(npix, npix, nlambda\)",
+    ):
+        valid_coronagraph.validate_configuration()
+
+
+def test_validate_configuration_istar_too_many_dims(valid_coronagraph):
+    """Test that an Istar cube with more than 3 dimensions raises ValueError."""
+    valid_coronagraph.Istar = np.ones((100, 100, 1, 1)) * DIMENSIONLESS
+    with pytest.raises(
+        ValueError,
+        match=r"Coronagraph\.Istar must have shape \(npix, npix, nlambda\)",
+    ):
+        valid_coronagraph.validate_configuration()
+
+
+def test_validate_configuration_noisefloor_shape_mismatch(valid_coronagraph):
+    """Test that a noisefloor cube with a different shape than Istar raises ValueError."""
+    valid_coronagraph.noisefloor = np.ones((100, 100, 2)) * DIMENSIONLESS
+    with pytest.raises(
+        ValueError,
+        match=r"Coronagraph\.noisefloor must have the same shape as Istar",
+    ):
+        valid_coronagraph.validate_configuration()
+
+
+def test_validate_configuration_stellar_diam_valid_length_mismatch(valid_coronagraph):
+    """Test that stellar_diam_valid with the wrong length raises ValueError."""
+    valid_coronagraph.stellar_diam_valid = np.ones(2, dtype=bool)
+    with pytest.raises(
+        ValueError,
+        match=r"Coronagraph\.stellar_diam_valid must have one entry per wavelength",
+    ):
+        valid_coronagraph.validate_configuration()
+
+
+def test_validate_configuration_without_stellar_diam_valid(valid_coronagraph):
+    """Test that validation passes when stellar_diam_valid is absent entirely."""
+    delattr(valid_coronagraph, "stellar_diam_valid")
+    # Should not raise, since the stellar_diam_valid check is skipped via hasattr.
+    valid_coronagraph.validate_configuration()
+
+
+def test_validate_configuration_multiwavelength_cubes(valid_coronagraph):
+    """Test that validation passes for consistent multi-wavelength cubes."""
+    nlambda = 3
+    valid_coronagraph.Istar = np.ones((100, 100, nlambda)) * DIMENSIONLESS
+    valid_coronagraph.noisefloor = np.ones((100, 100, nlambda)) * DIMENSIONLESS
+    valid_coronagraph.stellar_diam_valid = np.ones(nlambda, dtype=bool)
+    # Should not raise
     valid_coronagraph.validate_configuration()
