@@ -992,14 +992,29 @@ def test_coronagraph_yip_accepts_in_range_stellar_diameter(
     yippy_coronagraph, imager_yipcoronagraph_basic_params
 ):
     """A stellar angular diameter within the YIP's stellar-diameter grid is
-    valid for all wavelengths and does not warn."""
+    valid for all wavelengths and does not warn.
+
+    For a valid diameter pyEDITH must not mask anything: each Istar slice is
+    exactly yippy's own map. We compare against yippy rather than asserting
+    "no NaN at all" because some yippy versions (e.g. 2.10.x, the newest
+    available on Python 3.11) return NaN at a handful of pixels outside the
+    working region (the exact center and the far corners) in
+    core_mean_intensity_map; those NaNs come from yippy, not pyEDITH."""
 
     coronagraph = CoronagraphYIP(yippy_coro=yippy_coronagraph)
     parameters = imager_yipcoronagraph_basic_params.copy()
     coronagraph.load_configuration(parameters, MockMediator_IMAGER())
 
     assert np.all(coronagraph.stellar_diam_valid)
-    assert not np.any(np.isnan(coronagraph.Istar.value))
+
+    # load_configuration rounds the diameter to 4 decimals before calling yippy.
+    diam = np.round(coronagraph.stellar_angular_diameter_lod.value[0], decimals=4)
+    expected = np.asarray(yippy_coronagraph.core_mean_intensity_map(diam * lod))
+
+    # The slice is not masked (an invalid diameter would make it all NaN) ...
+    assert np.isfinite(coronagraph.Istar.value[:, :, 0]).mean() > 0.99
+    # ... and it matches yippy exactly, including any NaNs yippy itself returns.
+    np.testing.assert_array_equal(coronagraph.Istar.value[:, :, 0], expected)
 
 
 # ============================================================================
