@@ -122,9 +122,11 @@ class Coronagraph(ABC):
     Parameters
     -----------
     Istar : np.ndarray
-        Star intensity distribution.
+        Star intensity distribution, shape (npix, npix, nlambda): one map per
+        wavelength point in the observation, since the stellar angular
+        diameter in λ/D units (and therefore Istar) depends on wavelength.
     noisefloor : np.ndarray
-        Noise floor of the coronagraph.
+        Noise floor of the coronagraph, shape (npix, npix, nlambda).
     photometric_aperture_throughput : np.ndarray
         Photometric aperture throughput.
     omega_lod : np.ndarray
@@ -141,8 +143,14 @@ class Coronagraph(ABC):
         Y-coordinate of the image center.
     coronagraph_bandwidth : float
         Bandwidth of the coronagraph.
-    stellar_angular_diameter : np.ndarray
-        Angular diameters of the target objects.
+    stellar_angular_diameter_lod : np.ndarray
+        Stellar angular diameter in units of λ/D, one value per wavelength
+        point in the observation (CoronagraphYIP only).
+    stellar_diam_valid : np.ndarray
+        Boolean mask, one entry per wavelength, True where the stellar
+        angular diameter in λ/D falls within the coronagraph's valid range
+        (for CoronagraphYIP, the YIP's own stellar-diameter grid; always True
+        for ToyModelCoronagraph).
     photometric_aperture_radius : float
         Photometric aperture radius (in units of lambda/D).
     psf_trunc_ratio : np.ndarray
@@ -219,6 +227,30 @@ class Coronagraph(ABC):
                 "Coronagraph must have either 'photometric_aperture_radius' or 'psf_trunc_ratio' attribute."
             )
         utils.validate_attributes(self, expected_args)
+
+        # Istar/noisefloor are (npix, npix, nlambda) cubes: one stellar
+        # intensity map per observed wavelength (the stellar angular diameter
+        # in lambda/D changes with wavelength). Check that the two cubes and
+        # the per-wavelength validity mask are mutually consistent.
+        if self.Istar.ndim != 3:
+            raise ValueError(
+                "Coronagraph.Istar must have shape (npix, npix, nlambda); got "
+                f"shape {self.Istar.shape}."
+            )
+        if self.noisefloor.shape != self.Istar.shape:
+            raise ValueError(
+                "Coronagraph.noisefloor must have the same shape as Istar; got "
+                f"{self.noisefloor.shape} vs {self.Istar.shape}."
+            )
+        if (
+            hasattr(self, "stellar_diam_valid")
+            and len(self.stellar_diam_valid) != self.Istar.shape[2]
+        ):
+            raise ValueError(
+                "Coronagraph.stellar_diam_valid must have one entry per "
+                f"wavelength; got {len(self.stellar_diam_valid)} vs "
+                f"{self.Istar.shape[2]} wavelengths in Istar."
+            )
 
 
 class ToyModelCoronagraph(Coronagraph):
@@ -333,27 +365,16 @@ class ToyModelCoronagraph(Coronagraph):
             0.025 * self.TLyot
         )  # this is an approximation based on PAPLC results
 
-        """
-        OLD VERSION
-        Istar = np.full((self.npix, self.npix), self.contrast * self.PSFpeak)
-        self.Istar = (
-            np.zeros((self.npix, self.npix, len(self.angdiams))) * DIMENSIONLESS
-        )
-        for z in range(len(self.angdiams)):
-            self.Istar[:, :, z] = Istar
+        # Number of wavelength points in this observation. The toy model's
+        # Istar/noisefloor do not depend on the stellar angular diameter (and
+        # therefore not on wavelength), but they are broadcast to shape
+        # (npix, npix, nlambda) so that every Coronagraph subclass exposes the
+        # same dimensionality to the exposure time calculator.
+        nlambda = len(np.atleast_1d(mediator.get_observation_parameter("wavelength")))
 
-        self.noisefloor = (
-            self.noisefloor_factor * self.contrast
-        )  # 1 sigma systematic noise floor expressed as a contrast (uniform over dark hole and unitless) # scalar
-        n_floor = np.full((self.npix, self.npix), self.noisefloor * self.PSFpeak)
-        self.noisefloor = (
-            np.zeros((self.npix, self.npix, len(self.angdiams))) * DIMENSIONLESS
-        )
-        for z in range(len(self.angdiams)):
-            self.noisefloor[:, :, z] = n_floor
-        """
+        Istar_2d = np.full((self.npix, self.npix), self.contrast * self.PSFpeak)
         self.Istar = (
-            np.full((self.npix, self.npix), self.contrast * self.PSFpeak)
+            np.repeat(np.asarray(Istar_2d)[:, :, np.newaxis], nlambda, axis=2)
             * DIMENSIONLESS
         )
 
@@ -376,13 +397,18 @@ class ToyModelCoronagraph(Coronagraph):
             + str(self.PSFpeak)
         )
         # 1 sigma systematic noise floor expressed as a contrast (uniform over dark hole and unitless) * PSF peak # scalar
+        noisefloor_2d = np.full(
+            (self.npix, self.npix),
+            self.noisefloor_factor * self.contrast * self.PSFpeak,
+        )
         self.noisefloor = (
-            np.full(
-                (self.npix, self.npix),
-                self.noisefloor_factor * self.contrast * self.PSFpeak,
-            )
+            np.repeat(np.asarray(noisefloor_2d)[:, :, np.newaxis], nlambda, axis=2)
             * DIMENSIONLESS
         )
+
+        # All wavelengths are "valid" for the toy model: there is no YIP
+        # diameter grid to fall outside of.
+        self.stellar_diam_valid = np.ones(nlambda, dtype=bool)
 
 
 class CoronagraphYIP(Coronagraph):
@@ -474,8 +500,15 @@ class CoronagraphYIP(Coronagraph):
         ------
         KeyError
             If neither psf_trunc_ratio nor photometric_aperture_radius are specified
-        AssertionError
-            If stellar angular diameter is outside valid bounds (0 <= diameter < 1 λ/D)
+
+        Notes
+        -----
+        The stellar angular diameter in λ/D is wavelength-dependent and is
+        computed separately for every wavelength point in the observation. A
+        wavelength whose diameter falls outside the YIP's stellar-diameter
+        grid is not an error: it is logged as a warning, its Istar/noisefloor
+        slice is set to NaN, and `stellar_diam_valid` is False for that
+        wavelength so the exposure time calculator reports infinity for it.
         """
         parameters = parse_input.parse_parameters(parameters)
 
@@ -623,33 +656,68 @@ class CoronagraphYIP(Coronagraph):
         stellar_angular_diameter_arcsec = mediator.get_scene_parameter(
             "stellar_angular_diameter_arcsec"
         )
-        lam = mediator.get_observation_parameter("wavelength")
+        lam = np.atleast_1d(mediator.get_observation_parameter("wavelength"))
+        nlambda = len(lam)
 
         tele_diam = mediator.get_telescope_parameter("diameter")
 
-        # TODO use lam (observing wavelength range) to calculate the lod value.
-        # This implies increasing dimensionality of related parameters.
+        # The stellar angular diameter in units of lambda/D depends on the
+        # observing wavelength (diam_lod = diam_arcsec * D / lambda), so it is
+        # computed once per wavelength point in the observation.
         stellar_angular_diameter_lod = arcsec_to_lambda_d(
-            stellar_angular_diameter_arcsec, 0.55 * WAVELENGTH, tele_diam
+            stellar_angular_diameter_arcsec, lam.to(WAVELENGTH), tele_diam
         )
-        # check that the user-provided stellar radius is within the valid bounds (0,1)
-        assert (
-            stellar_angular_diameter_lod >= 0.0 and stellar_angular_diameter_lod < 1.0
-        ), "Stellar diameter is outside bounds 0 <= diam (lam/D) < 1. Cannot interpolate Istar from YIP."
+        self.stellar_angular_diameter_lod = stellar_angular_diameter_lod
 
-        stellar_diam = stellar_angular_diameter_lod.value * lod
+        # Valid range is set by the YIP's own stellar-diameter grid: yippy
+        # cannot interpolate core_mean_intensity/stellar_intens outside it and
+        # returns NaN there. Wavelengths that fall outside are masked below
+        # rather than failing the whole observation, since other wavelength
+        # channels may still be usable (the legacy C ETC extrapolated
+        # linearly instead; we choose to mask since yippy does not expose an
+        # extrapolation option).
+        yip_diams = np.asarray(yippy_obj.stellar_intens.diams.value)
+        diam_min, diam_max = yip_diams.min(), yip_diams.max()
+        stellar_diam_valid = (stellar_angular_diameter_lod.value >= diam_min) & (
+            stellar_angular_diameter_lod.value <= diam_max
+        )
+        self.stellar_diam_valid = stellar_diam_valid
+
+        if not np.all(stellar_diam_valid):
+            bad_lam = lam[~stellar_diam_valid]
+            logger.warning(
+                "Stellar angular diameter is outside the YIP's valid range "
+                f"[{diam_min}, {diam_max}] lam/D for wavelength(s) {bad_lam}. "
+                "Istar/noisefloor will be set to NaN and the exposure time/SNR "
+                "for those wavelength channels will be reported as infinite."
+            )
 
         # Load az_avg if the user provided it, otherwise use default
         setattr(self, "az_avg", parameters.get("az_avg", self.DEFAULT_CONFIG["az_avg"]))
-        if self.az_avg:
-            # Radial profile projection (replaces 100x rotate-and-average)
-            self.DEFAULT_CONFIG["Istar"] = (
-                yippy_obj.core_mean_intensity_map(stellar_diam) * DIMENSIONLESS
-            )
-        else:
-            self.DEFAULT_CONFIG["Istar"] = (
-                yippy_obj.stellar_intens(stellar_diam)[:, :] * DIMENSIONLESS
-            )
+
+        # Build the (npix, npix, nlambda) Istar cube. Calls to yippy are
+        # deduplicated across wavelengths that round to the same stellar
+        # diameter in lambda/D (common for IFS observations with many
+        # closely-spaced wavelength points).
+        npix = self.DEFAULT_CONFIG["npix"]
+        Istar = np.full((npix, npix, nlambda), np.nan)
+
+        valid_diam_vals = stellar_angular_diameter_lod.value[stellar_diam_valid]
+        rounded_diams = np.round(valid_diam_vals, decimals=4)
+        unique_diams, inverse = np.unique(rounded_diams, return_inverse=True)
+        valid_indices = np.flatnonzero(stellar_diam_valid)
+
+        for u_idx, diam_val in enumerate(unique_diams):
+            stellar_diam = diam_val * lod
+            if self.az_avg:
+                # Radial profile projection (replaces 100x rotate-and-average)
+                map_2d = yippy_obj.core_mean_intensity_map(stellar_diam)
+            else:
+                map_2d = yippy_obj.stellar_intens(stellar_diam)[:, :]
+            channel_indices = valid_indices[inverse == u_idx]
+            Istar[:, :, channel_indices] = np.asarray(map_2d)[:, :, np.newaxis]
+
+        self.DEFAULT_CONFIG["Istar"] = Istar * DIMENSIONLESS
 
         if "noisefloor_PPF" in parameters.keys():
             logger.info("Setting the noise floor via user-supplied noisefloor_PPF...")
